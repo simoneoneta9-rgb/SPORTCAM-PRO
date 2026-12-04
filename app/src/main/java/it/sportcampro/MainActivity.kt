@@ -87,6 +87,7 @@ class MainActivity : Activity() {
                     cameraStatus.text = if (newState == BluetoothProfile.STATE_DISCONNECTED)
                         "GoPro disconnessa" else "Connessione GoPro non riuscita ($status)"
                     cameraButton.text = "CERCA GOPRO"
+                    cameraButton.isEnabled = true
                     connectedGatt?.close()
                     connectedGatt = null
                 }
@@ -99,6 +100,7 @@ class MainActivity : Activity() {
                 if (status == BluetoothGatt.GATT_SUCCESS && controlService != null) {
                     cameraStatus.text = "GoPro collegata via Bluetooth • servizi rilevati"
                     cameraButton.text = "DISCONNETTI GOPRO"
+                    cameraButton.isEnabled = true
                 } else {
                     cameraStatus.text = "Bluetooth connesso, ma servizio GoPro non rilevato"
                     cameraButton.text = "DISCONNETTI GOPRO"
