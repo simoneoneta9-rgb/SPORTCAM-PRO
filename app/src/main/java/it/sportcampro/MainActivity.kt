@@ -1,7 +1,21 @@
 package it.sportcampro
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +32,7 @@ import android.graphics.Typeface
 import android.content.pm.ActivityInfo
 import android.text.InputType
 import java.util.Locale
+import java.util.UUID
 
 class MainActivity : Activity() {
     private var accumulatedMs = 0L
@@ -25,12 +40,70 @@ class MainActivity : Activity() {
     private var running = false
     private lateinit var clock: TextView
     private lateinit var startPauseButton: Button
+    private lateinit var cameraStatus: TextView
+    private lateinit var cameraButton: Button
     private val handler = Handler(Looper.getMainLooper())
+    private var scanner: BluetoothLeScanner? = null
+    private var scanning = false
+    private var connectedGatt: BluetoothGatt? = null
+    private val discovered = linkedMapOf<String, BluetoothDevice>()
+    private val scanTimeout = Runnable { stopScan(); showCameraChoices() }
 
     private val ticker = object : Runnable {
         override fun run() {
             updateClock()
             if (running) handler.postDelayed(this, 100L)
+        }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val device = result.device
+            val key = device.address ?: return
+            discovered[key] = device
+            runOnUiThread {
+                cameraStatus.text = "GoPro trovate: ${discovered.size}"
+            }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            runOnUiThread {
+                scanning = false
+                cameraStatus.text = "Ricerca Bluetooth non riuscita (codice $errorCode)"
+                cameraButton.isEnabled = true
+            }
+        }
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            runOnUiThread {
+                if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                    cameraStatus.text = "Bluetooth collegato. Verifico i servizi GoPro…"
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return@runOnUiThread
+                    gatt.discoverServices()
+                } else {
+                    cameraStatus.text = if (newState == BluetoothProfile.STATE_DISCONNECTED)
+                        "GoPro disconnessa" else "Connessione GoPro non riuscita ($status)"
+                    cameraButton.text = "CERCA GOPRO"
+                    connectedGatt?.close()
+                    connectedGatt = null
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            runOnUiThread {
+                val controlService = gatt.getService(GOPRO_SERVICE_UUID)
+                if (status == BluetoothGatt.GATT_SUCCESS && controlService != null) {
+                    cameraStatus.text = "GoPro collegata via Bluetooth • servizi rilevati"
+                    cameraButton.text = "DISCONNETTI GOPRO"
+                } else {
+                    cameraStatus.text = "Bluetooth connesso, ma servizio GoPro non rilevato"
+                    cameraButton.text = "DISCONNETTI GOPRO"
+                }
+            }
         }
     }
 
@@ -51,13 +124,13 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(32, 24, 32, 24)
+            setPadding(32, 12, 32, 12)
             setBackgroundColor(Color.rgb(12, 17, 24))
         }
 
         val brand = TextView(this).apply {
             text = "SPORTCAM PRO"
-            textSize = 22f
+            textSize = 20f
             setTextColor(Color.rgb(150, 165, 180))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -66,19 +139,30 @@ class MainActivity : Activity() {
 
         clock = TextView(this).apply {
             text = "00:00"
-            textSize = 76f
+            textSize = 72f
             setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(8, 24, 8, 24)
+            setPadding(8, 8, 8, 8)
         }
         root.addView(clock)
 
         startPauseButton = makeButton("AVVIA") { toggleTimer() }
-        root.addView(startPauseButton, buttonParams())
+        root.addView(startPauseButton, buttonParams(54))
+        root.addView(makeButton("REGOLA TEMPO") { adjustTime() }, buttonParams(48))
+        root.addView(makeButton("AZZERA") { confirmReset() }, buttonParams(48))
 
-        root.addView(makeButton("REGOLA TEMPO") { adjustTime() }, buttonParams())
-        root.addView(makeButton("AZZERA") { confirmReset() }, buttonParams())
+        cameraStatus = TextView(this).apply {
+            text = "GoPro non collegata"
+            textSize = 14f
+            setTextColor(Color.rgb(170, 190, 205))
+            gravity = Gravity.CENTER
+            setPadding(4, 8, 4, 2)
+        }
+        root.addView(cameraStatus)
+
+        cameraButton = makeButton("CERCA GOPRO") { onCameraButtonPressed() }
+        root.addView(cameraButton, buttonParams(48))
 
         setContentView(root)
     }
@@ -86,18 +170,18 @@ class MainActivity : Activity() {
     private fun makeButton(text: String, action: () -> Unit): Button =
         Button(this).apply {
             this.text = text
-            textSize = 17f
+            textSize = 16f
             isAllCaps = false
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(43, 55, 70))
             setOnClickListener { action() }
         }
 
-    private fun buttonParams() = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, 58
+    private fun buttonParams(height: Int) = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, height
     ).apply {
-        topMargin = 6
-        bottomMargin = 6
+        topMargin = 3
+        bottomMargin = 3
     }
 
     private fun elapsedMs(): Long =
@@ -133,13 +217,11 @@ class MainActivity : Activity() {
 
     private fun adjustTime() {
         val totalSeconds = elapsedMs() / 1000L
-        val minutes = totalSeconds / 60L
-        val seconds = totalSeconds % 60L
         val input = EditText(this).apply {
             hint = "Minuti:secondi (es. 12:30)"
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
-            setText(String.format(Locale.ITALY, "%02d:%02d", minutes, seconds))
+            setText(String.format(Locale.ITALY, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L))
         }
         AlertDialog.Builder(this)
             .setTitle("Regola cronometro")
@@ -175,8 +257,132 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun onCameraButtonPressed() {
+        if (connectedGatt != null) {
+            connectedGatt?.disconnect()
+            connectedGatt?.close()
+            connectedGatt = null
+            cameraStatus.text = "GoPro disconnessa"
+            cameraButton.text = "CERCA GOPRO"
+            return
+        }
+        if (!hasBluetoothPermissions()) {
+            requestBluetoothPermissions()
+            return
+        }
+        startGoProScan()
+    }
+
+    private fun hasBluetoothPermissions(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+    }
+
+    private fun requestBluetoothPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            requestPermissions(arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ), REQUEST_BLUETOOTH)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_BLUETOOTH) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                startGoProScan()
+            } else {
+                cameraStatus.text = "Permessi Bluetooth necessari per cercare la GoPro"
+            }
+        }
+    }
+
+    private fun startGoProScan() {
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as android.bluetooth.BluetoothManager).adapter
+        if (adapter == null || !adapter.isEnabled) {
+            cameraStatus.text = "Attiva il Bluetooth del tablet"
+            return
+        }
+        scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            cameraStatus.text = "Bluetooth LE non disponibile"
+            return
+        }
+        discovered.clear()
+        scanning = true
+        cameraButton.isEnabled = false
+        cameraStatus.text = "Ricerca GoPro… Metti la HERO11 in modalità associazione"
+        try {
+            val filter = ScanFilter.Builder().setServiceUuid(android.os.ParcelUuid(GOPRO_SERVICE_UUID)).build()
+            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+            scanner?.startScan(listOf(filter), settings, scanCallback)
+            handler.removeCallbacks(scanTimeout)
+            handler.postDelayed(scanTimeout, 15000L)
+        } catch (e: SecurityException) {
+            scanning = false
+            cameraButton.isEnabled = true
+            cameraStatus.text = "Permesso Bluetooth non concesso"
+        }
+    }
+
+    private fun stopScan() {
+        if (!scanning) return
+        try {
+            scanner?.stopScan(scanCallback)
+        } catch (_: SecurityException) { }
+        scanning = false
+        cameraButton.isEnabled = true
+    }
+
+    private fun showCameraChoices() {
+        if (discovered.isEmpty()) {
+            cameraStatus.text = "Nessuna GoPro trovata. Verifica modalità associazione e riprova."
+            return
+        }
+        val devices = discovered.values.toList()
+        val names = devices.mapIndexed { index, device ->
+            val name = try { device.name } catch (_: SecurityException) { null }
+            (name ?: "GoPro rilevata") + " • " + device.address
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Seleziona la tua GoPro")
+            .setItems(names) { _, which -> connectToCamera(devices[which]) }
+            .setNegativeButton("ANNULLA", null)
+            .show()
+    }
+
+    private fun connectToCamera(device: BluetoothDevice) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestBluetoothPermissions()
+            return
+        }
+        cameraStatus.text = "Connessione a GoPro…"
+        cameraButton.isEnabled = false
+        try {
+            connectedGatt?.close()
+            connectedGatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) {
+            cameraStatus.text = "Permesso Bluetooth non concesso"
+            cameraButton.isEnabled = true
+        }
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(scanTimeout)
+        stopScan()
+        try {
+            connectedGatt?.close()
+        } catch (_: SecurityException) { }
+        connectedGatt = null
         super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_BLUETOOTH = 410
+        private val GOPRO_SERVICE_UUID: UUID = UUID.fromString("0000FEA6-0000-1000-8000-00805F9B34FB")
     }
 }
