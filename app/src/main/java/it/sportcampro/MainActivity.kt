@@ -7,6 +7,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
@@ -42,6 +44,9 @@ class MainActivity : Activity() {
     private lateinit var startPauseButton: Button
     private lateinit var cameraStatus: TextView
     private lateinit var cameraButton: Button
+    private lateinit var recordButton: Button
+    private var commandCharacteristic: BluetoothGattCharacteristic? = null
+    private var recording = false
     private val handler = Handler(Looper.getMainLooper())
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
@@ -94,13 +99,54 @@ class MainActivity : Activity() {
             }
         }
 
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            runOnUiThread {
+                if (descriptor.uuid == CCCD_UUID && status == BluetoothGatt.GATT_SUCCESS) {
+                    cameraStatus.text = "GoPro collegata • canale comandi pronto"
+                }
+            }
+        }
+
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (characteristic.uuid == GOPRO_COMMAND_RESPONSE_UUID) {
+                val bytes = characteristic.value ?: byteArrayOf()
+                runOnUiThread {
+                    if (bytes.size >= 2) {
+                        val result = if (bytes[1].toInt() == 0) "comando accettato" else "comando rifiutato"
+                        cameraStatus.text = "GoPro: $result"
+                    }
+                }
+            }
+        }
+
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             runOnUiThread {
                 val controlService = gatt.getService(GOPRO_SERVICE_UUID)
                 if (status == BluetoothGatt.GATT_SUCCESS && controlService != null) {
-                    cameraStatus.text = "GoPro collegata via Bluetooth • servizi rilevati"
+                    commandCharacteristic = controlService.getCharacteristic(GOPRO_COMMAND_UUID)
+                    val responseCharacteristic = controlService.getCharacteristic(GOPRO_COMMAND_RESPONSE_UUID)
+                    if (commandCharacteristic != null && responseCharacteristic != null) {
+                        val notifyEnabled = gatt.setCharacteristicNotification(responseCharacteristic, true)
+                        val cccd = responseCharacteristic.getDescriptor(CCCD_UUID)
+                        if (notifyEnabled && cccd != null) {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                                @Suppress("DEPRECATION")
+                                gatt.writeDescriptor(cccd)
+                            }
+                            cameraStatus.text = "GoPro collegata • preparo i comandi"
+                        } else {
+                            cameraStatus.text = "GoPro collegata • notifiche non disponibili"
+                        }
+                    } else {
+                        cameraStatus.text = "GoPro rilevata, ma comandi BLE non disponibili"
+                    }
                     cameraButton.text = "DISCONNETTI GOPRO"
                     cameraButton.isEnabled = true
+                    recordButton.visibility = if (commandCharacteristic != null) View.VISIBLE else View.GONE
                 } else {
                     cameraStatus.text = "Bluetooth connesso, ma servizio GoPro non rilevato"
                     cameraButton.text = "DISCONNETTI GOPRO"
@@ -169,6 +215,11 @@ class MainActivity : Activity() {
 
         cameraButton = makeButton("CERCA GOPRO") { onCameraButtonPressed() }
         root.addView(cameraButton, buttonParams(48))
+
+        recordButton = makeButton("AVVIA REGISTRAZIONE GOPRO") { toggleGoProRecording() }.apply {
+            visibility = View.GONE
+        }
+        root.addView(recordButton, buttonParams(48))
 
         setContentView(root)
     }
@@ -270,12 +321,49 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun toggleGoProRecording() {
+        val gatt = connectedGatt
+        val characteristic = commandCharacteristic
+        if (gatt == null || characteristic == null) {
+            cameraStatus.text = "Collega prima la GoPro"
+            return
+        }
+        val nextRecording = !recording
+        // Open GoPro TLV: Set Shutter command 0x01 with one-byte value.
+        val packet = byteArrayOf(0x03, 0x01, 0x01, if (nextRecording) 0x01 else 0x00)
+        try {
+            val result = if (Build.VERSION.SDK_INT >= 33) {
+                gatt.writeCharacteristic(characteristic, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                characteristic.value = packet
+                @Suppress("DEPRECATION")
+                if (gatt.writeCharacteristic(characteristic)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+            }
+            if (result == BluetoothGatt.GATT_SUCCESS) {
+                recording = nextRecording
+                recordButton.text = if (recording) "STOP REGISTRAZIONE GOPRO" else "AVVIA REGISTRAZIONE GOPRO"
+                cameraStatus.text = if (recording) "Comando avvio inviato alla GoPro" else "Comando stop inviato alla GoPro"
+            } else {
+                cameraStatus.text = "Invio comando non riuscito ($result)"
+            }
+        } catch (_: SecurityException) {
+            cameraStatus.text = "Permesso Bluetooth non concesso"
+        }
+    }
+
     private fun onCameraButtonPressed() {
         if (connectedGatt != null) {
             connectedGatt?.disconnect()
             connectedGatt?.close()
             connectedGatt = null
             cameraStatus.text = "GoPro disconnessa"
+            commandCharacteristic = null
+            recording = false
+            recordButton.visibility = View.GONE
+            recordButton.text = "AVVIA REGISTRAZIONE GOPRO"
             cameraButton.text = "CERCA GOPRO"
             return
         }
@@ -397,5 +485,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_BLUETOOTH = 410
         private val GOPRO_SERVICE_UUID: UUID = UUID.fromString("0000FEA6-0000-1000-8000-00805F9B34FB")
+        private val GOPRO_COMMAND_UUID: UUID = UUID.fromString("b5f90072-aa8d-11e3-9046-0002a5d5c51b")
+        private val GOPRO_COMMAND_RESPONSE_UUID: UUID = UUID.fromString("b5f90073-aa8d-11e3-9046-0002a5d5c51b")
+        private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }
