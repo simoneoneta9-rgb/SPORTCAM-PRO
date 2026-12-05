@@ -111,9 +111,21 @@ class MainActivity : Activity() {
             if (characteristic.uuid == GOPRO_COMMAND_RESPONSE_UUID) {
                 val bytes = characteristic.value ?: byteArrayOf()
                 runOnUiThread {
-                    if (bytes.size >= 2) {
-                        val result = if (bytes[1].toInt() == 0) "comando accettato" else "comando rifiutato"
+                    // La notifica BLE contiene prima l'header di packetizzazione,
+                    // poi Command ID e infine lo status della risposta TLV.
+                    // bytes[1] è quindi il Command ID (0x01 per Set Shutter),
+                    // non lo status: lo status corretto è bytes[2].
+                    if (bytes.size >= 3) {
+                        val status = bytes[2].toInt() and 0xFF
+                        val result = when (status) {
+                            0 -> "comando accettato"
+                            1 -> "errore GoPro"
+                            2 -> "parametro non valido"
+                            else -> "risposta GoPro ($status)"
+                        }
                         cameraStatus.text = "GoPro: $result"
+                    } else {
+                        cameraStatus.text = "GoPro: risposta BLE incompleta"
                     }
                 }
             }
