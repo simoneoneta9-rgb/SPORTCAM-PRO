@@ -64,7 +64,7 @@ object GoProLabsLive {
                 val start = if (resolution.checkedRadioButtonId == 1080) "L" else "M"
                 // Labs stores JOIN and RTMP FourCC values permanently on the camera.
                 // !W waits for network readiness; !GM starts at 720p, !GL at 1080p.
-                val payload = "*JOIN=\"$network:$pass\"*RTMP=\"$target\"!W!G$start"
+                val payload = "*\\$JOIN=\"$network:$pass\"*\\$RTMP=\"$target\"!W!G$start"
                 if (payload.length > 255) {
                     AlertDialog.Builder(activity).setMessage("Il QR supera il limite di 255 caratteri previsto da GoPro Labs. Riduci la lunghezza dei dati inseriti.").setPositiveButton("OK", null).show()
                 } else {
