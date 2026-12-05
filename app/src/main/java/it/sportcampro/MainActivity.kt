@@ -126,7 +126,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(32, 12, 32, 12)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
             setBackgroundColor(Color.rgb(12, 17, 24))
         }
 
@@ -136,8 +136,10 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(150, 165, 180))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(0, dp(4), 0, dp(4))
         }
-        root.addView(brand)
+        root.addView(brand, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(32)))
 
         clock = TextView(this).apply {
             text = "00:00"
@@ -145,13 +147,14 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(8, 8, 8, 8)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            includeFontPadding = false
         }
-        root.addView(clock)
+        root.addView(clock, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(104)))
 
         startPauseButton = makeButton("AVVIA") { toggleTimer() }
         root.addView(startPauseButton, buttonParams(54))
-        root.addView(makeButton("REGOLA TEMPO") { adjustTime() }, buttonParams(48))
+        root.addView(makeButton("REGOLA TEMPO") { adjustTime() }, buttonParams(54))
         root.addView(makeButton("AZZERA") { confirmReset() }, buttonParams(48))
 
         cameraStatus = TextView(this).apply {
@@ -159,9 +162,10 @@ class MainActivity : Activity() {
             textSize = 14f
             setTextColor(Color.rgb(170, 190, 205))
             gravity = Gravity.CENTER
-            setPadding(4, 8, 4, 2)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            includeFontPadding = false
         }
-        root.addView(cameraStatus)
+        root.addView(cameraStatus, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
 
         cameraButton = makeButton("CERCA GOPRO") { onCameraButtonPressed() }
         root.addView(cameraButton, buttonParams(48))
@@ -174,16 +178,23 @@ class MainActivity : Activity() {
             this.text = text
             textSize = 16f
             isAllCaps = false
+            gravity = Gravity.CENTER
+            minHeight = dp(54)
+            minimumHeight = dp(54)
+            includeFontPadding = false
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(43, 55, 70))
             setOnClickListener { action() }
         }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
     private fun buttonParams(height: Int) = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, height
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(height)
     ).apply {
-        topMargin = 3
-        bottomMargin = 3
+        topMargin = dp(4)
+        bottomMargin = dp(4)
     }
 
     private fun elapsedMs(): Long =
