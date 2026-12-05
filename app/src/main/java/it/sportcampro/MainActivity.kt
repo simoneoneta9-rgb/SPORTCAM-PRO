@@ -35,10 +35,17 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -66,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var cameraButton: Button
     private lateinit var recordButton: Button
     private lateinit var previewButton: Button
+    private var highlightButtonRef: Button? = null
     private var vlc: LibVLC? = null
     private var previewPlayer: MediaPlayer? = null
     private var vlcVideoLayout: VLCVideoLayout? = null
@@ -73,6 +81,12 @@ class MainActivity : Activity() {
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var previewActive = false
+    private var udpReceiver: DatagramSocket? = null
+    @Volatile private var udpRelayRunning = false
+    private val packetLock = Any()
+    private val packetBuffer = java.util.ArrayDeque<TimedPacket>()
+    private var highlightPackets: MutableList<ByteArray>? = null
+    private var highlightDeadlineMs = 0L
     private var commandCharacteristic: BluetoothGattCharacteristic? = null
     private var recording = false
     private val handler = Handler(Looper.getMainLooper())
@@ -81,6 +95,7 @@ class MainActivity : Activity() {
     private var connectedGatt: BluetoothGatt? = null
     private val discovered = linkedMapOf<String, BluetoothDevice>()
     private val scanTimeout = Runnable { stopScan(); showCameraChoices() }
+    private data class TimedPacket(val timeMs: Long, val bytes: ByteArray)
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -614,6 +629,11 @@ class MainActivity : Activity() {
             addView(videoLayout, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             ))
+            val saveButton = makeButton("SALVA HIGHLIGHT") { captureHighlight() }
+            saveButton.isEnabled = false
+            saveButton.alpha = 0.55f
+            highlightButtonRef = saveButton
+            addView(saveButton, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(52), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("ANTEPRIMA GOPRO • 720p / 30 fps")
@@ -628,6 +648,7 @@ class MainActivity : Activity() {
             (resources.displayMetrics.heightPixels * 0.82f).toInt()
         )
         try {
+            startUdpRelay()
             val lib = LibVLC(this, arrayListOf(
                 "--no-audio",
                 "--avcodec-hw=any",
@@ -642,7 +663,7 @@ class MainActivity : Activity() {
             val player = MediaPlayer(lib)
             previewPlayer = player
             player.attachViews(videoLayout, null, false, false)
-            val media = Media(lib, Uri.parse("udp://@0.0.0.0:8554"))
+            val media = Media(lib, Uri.parse("udp://@127.0.0.1:8556"))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":demux=ts")
             media.addOption(":network-caching=350")
@@ -653,7 +674,7 @@ class MainActivity : Activity() {
             media.release()
             player.play()
             previewActive = true
-            cameraStatus.text = "Anteprima GoPro • decodifica hardware • buffer 350 ms"
+            cameraStatus.text = "Anteprima GoPro • buffer highlights in preparazione"
         } catch (e: Exception) {
             cameraStatus.text = "Lettore video non avviato: ${e.message ?: "errore"}"
         }
@@ -661,6 +682,9 @@ class MainActivity : Activity() {
 
     private fun stopPreviewPlayerOnly() {
         previewActive = false
+        stopUdpRelay()
+        highlightButtonRef = null
+        synchronized(packetLock) { packetBuffer.clear(); highlightPackets = null }
         try { previewPlayer?.stop() } catch (_: Exception) { }
         try { previewPlayer?.detachViews() } catch (_: Exception) { }
         try { previewPlayer?.release() } catch (_: Exception) { }
@@ -689,6 +713,67 @@ class MainActivity : Activity() {
             } catch (_: Exception) { }
         }
         if (::cameraStatus.isInitialized) cameraStatus.text = "Anteprima GoPro chiusa"
+    }
+
+    private fun startUdpRelay() {
+        stopUdpRelay()
+        val receiver = DatagramSocket(null).apply { reuseAddress = true; bind(InetSocketAddress("0.0.0.0", 8554)); soTimeout = 1000 }
+        udpReceiver = receiver
+        val sender = DatagramSocket()
+        udpRelayRunning = true
+        Thread({
+            val buffer = ByteArray(65507)
+            try {
+                while (udpRelayRunning) {
+                    try {
+                        val packet = DatagramPacket(buffer, buffer.size)
+                        receiver.receive(packet)
+                        val now = SystemClock.elapsedRealtime()
+                        val payload = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+                        synchronized(packetLock) {
+                            packetBuffer.addLast(TimedPacket(now, payload))
+                            while (packetBuffer.isNotEmpty() && now - packetBuffer.first.timeMs > 15000L) packetBuffer.removeFirst()
+                            val active = highlightPackets
+                            if (active != null) {
+                                active.add(payload)
+                                if (now >= highlightDeadlineMs) { val done = active.toList(); highlightPackets = null; ioExecutor.execute { saveHighlight(done) } }
+                            }
+                        }
+                        sender.send(DatagramPacket(payload, payload.size, InetAddress.getByName("127.0.0.1"), 8556))
+                    } catch (_: java.net.SocketTimeoutException) { }
+                }
+            } catch (_: Exception) { if (udpRelayRunning) runOnUiThread { cameraStatus.text = "Errore nella ricezione del flusso GoPro" } }
+            finally { try { receiver.close() } catch (_: Exception) { }; try { sender.close() } catch (_: Exception) { } }
+        }, "SPORTCAM-UDP-RELAY").start()
+    }
+
+    private fun stopUdpRelay() { udpRelayRunning = false; try { udpReceiver?.close() } catch (_: Exception) { }; udpReceiver = null }
+
+    private fun captureHighlight() {
+        synchronized(packetLock) {
+            if (highlightPackets != null) { cameraStatus.text = "È già in corso un highlight"; return }
+            val now = SystemClock.elapsedRealtime()
+            val available = packetBuffer.filter { now - it.timeMs <= 15000L }
+            if (available.isEmpty() || now - available.first().timeMs < 14500L) { cameraStatus.text = "Attendi 15 secondi dall'avvio dell'anteprima"; return }
+            highlightPackets = available.map { it.bytes }.toMutableList()
+            highlightDeadlineMs = now + 10000L
+            highlightButtonRef?.apply { isEnabled = false; text = "REGISTRO ALTRI 10 SECONDI…" }
+            cameraStatus.text = "Highlight in acquisizione: 15 secondi precedenti + 10 successivi"
+        }
+    }
+
+    private fun saveHighlight(packets: List<ByteArray>) {
+        try {
+            val base = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: throw IllegalStateException("Memoria video non disponibile")
+            val folder = File(base, "SPORTCAM_PRO/Highlights")
+            if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("Impossibile creare la cartella")
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ITALY).format(java.util.Date())
+            val output = File(folder, "HIGHLIGHT_$stamp.ts")
+            FileOutputStream(output).use { out -> packets.forEach { out.write(it) }; out.fd.sync() }
+            runOnUiThread { cameraStatus.text = "Highlight salvato: ${output.name}"; highlightButtonRef?.apply { isEnabled = true; text = "SALVA HIGHLIGHT"; alpha = 1f } }
+        } catch (e: Exception) {
+            runOnUiThread { cameraStatus.text = "Salvataggio non riuscito: ${e.message ?: "errore"}"; highlightButtonRef?.apply { isEnabled = true; text = "RIPROVA HIGHLIGHT"; alpha = 1f } }
+        }
     }
 
     private fun onCameraButtonPressed() {
