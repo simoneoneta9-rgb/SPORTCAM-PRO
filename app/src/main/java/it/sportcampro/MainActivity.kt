@@ -630,10 +630,13 @@ class MainActivity : Activity() {
         try {
             val lib = LibVLC(this, arrayListOf(
                 "--no-audio",
-                "--network-caching=150",
-                "--live-caching=150",
+                "--avcodec-hw=any",
+                "--network-caching=350",
+                "--live-caching=350",
                 "--clock-jitter=0",
-                "--clock-synchro=0"
+                "--clock-synchro=0",
+                "--drop-late-frames",
+                "--skip-frames"
             ))
             vlc = lib
             val player = MediaPlayer(lib)
@@ -642,12 +645,15 @@ class MainActivity : Activity() {
             val media = Media(lib, Uri.parse("udp://@0.0.0.0:8554"))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":demux=ts")
-            media.addOption(":network-caching=150")
+            media.addOption(":network-caching=350")
+            media.addOption(":clock-jitter=0")
+            media.addOption(":clock-synchro=0")
+            media.addOption(":avcodec-hw=any")
             player.media = media
             media.release()
             player.play()
             previewActive = true
-            cameraStatus.text = "Ricezione anteprima GoPro • UDP 8554"
+            cameraStatus.text = "Anteprima GoPro • decodifica hardware • buffer 350 ms"
         } catch (e: Exception) {
             cameraStatus.text = "Lettore video non avviato: ${e.message ?: "errore"}"
         }
