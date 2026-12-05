@@ -16,6 +16,8 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -768,16 +770,46 @@ class MainActivity : Activity() {
     }
 
     private fun saveHighlight(packets: List<ByteArray>) {
+        var savedUri: Uri? = null
         try {
-            val base = getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: throw IllegalStateException("Memoria video non disponibile")
-            val folder = File(base, "SPORTCAM_PRO/Highlights")
-            if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("Impossibile creare la cartella")
             val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ITALY).format(java.util.Date())
-            val output = File(folder, "HIGHLIGHT_$stamp.ts")
-            FileOutputStream(output).use { out -> packets.forEach { out.write(it) }; out.fd.sync() }
-            runOnUiThread { cameraStatus.text = "Highlight salvato: ${output.name}"; highlightButtonRef?.apply { isEnabled = true; text = "SALVA HIGHLIGHT"; alpha = 1f } }
+            val fileName = "HIGHLIGHT_$stamp.ts"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp2t")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SPORTCAM PRO/Highlights")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                savedUri = contentResolver.insert(collection, values)
+                    ?: throw IllegalStateException("Impossibile creare il video nella Galleria")
+                contentResolver.openOutputStream(savedUri!!, "w")?.use { out ->
+                    packets.forEach { out.write(it) }
+                    out.flush()
+                } ?: throw IllegalStateException("Impossibile scrivere il video")
+                val ready = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                contentResolver.update(savedUri!!, ready, null, null)
+            } else {
+                val base = getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                    ?: throw IllegalStateException("Memoria video non disponibile")
+                val folder = File(base, "SPORTCAM_PRO/Highlights")
+                if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("Impossibile creare la cartella")
+                FileOutputStream(File(folder, fileName)).use { out ->
+                    packets.forEach { out.write(it) }
+                    out.fd.sync()
+                }
+            }
+            runOnUiThread {
+                cameraStatus.text = "Highlight salvato in Galleria • Filmati/SPORTCAM PRO/Highlights"
+                highlightButtonRef?.apply { isEnabled = true; text = "SALVA HIGHLIGHT"; alpha = 1f }
+            }
         } catch (e: Exception) {
-            runOnUiThread { cameraStatus.text = "Salvataggio non riuscito: ${e.message ?: "errore"}"; highlightButtonRef?.apply { isEnabled = true; text = "RIPROVA HIGHLIGHT"; alpha = 1f } }
+            try { savedUri?.let { contentResolver.delete(it, null, null) } } catch (_: Exception) { }
+            runOnUiThread {
+                cameraStatus.text = "Salvataggio non riuscito: ${e.message ?: "errore"}"
+                highlightButtonRef?.apply { isEnabled = true; text = "RIPROVA HIGHLIGHT"; alpha = 1f }
+            }
         }
     }
 
