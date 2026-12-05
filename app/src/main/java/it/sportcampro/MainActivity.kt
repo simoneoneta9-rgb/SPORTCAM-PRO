@@ -27,8 +27,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -452,31 +456,55 @@ class MainActivity : Activity() {
     }
 
 
-    private fun credentialPreferences(): android.content.SharedPreferences {
-        val masterKey = MasterKey.Builder(this)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+
+    private fun getCredentialKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val alias = "SPORTCAM_PRO_GOPRO_WIFI"
+        val existing = keyStore.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+            alias,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+        ).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
             .build()
-        return EncryptedSharedPreferences.create(
-            this,
-            "sportcam_gopro_wifi",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptCredential(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getCredentialKey())
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+    }
+
+    private fun decryptCredential(value: String): String {
+        val packed = Base64.decode(value, Base64.NO_WRAP)
+        val iv = packed.copyOfRange(0, 12)
+        val encrypted = packed.copyOfRange(12, packed.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getCredentialKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
     }
 
     private fun loadGoProCredentials(): Pair<String, String>? {
         return try {
-            val prefs = credentialPreferences()
-            val ssid = prefs.getString("ssid", null)
-            val password = prefs.getString("password", null)
-            if (ssid.isNullOrBlank() || password.isNullOrBlank()) null else ssid to password
+            val prefs = getSharedPreferences("sportcam_gopro_wifi", Context.MODE_PRIVATE)
+            val ssid = prefs.getString("ssid_enc", null) ?: return null
+            val password = prefs.getString("password_enc", null) ?: return null
+            decryptCredential(ssid) to decryptCredential(password)
         } catch (_: Exception) { null }
     }
 
     private fun saveGoProCredentials(ssid: String, password: String) {
         try {
-            credentialPreferences().edit().putString("ssid", ssid).putString("password", password).apply()
+            getSharedPreferences("sportcam_gopro_wifi", Context.MODE_PRIVATE).edit()
+                .putString("ssid_enc", encryptCredential(ssid))
+                .putString("password_enc", encryptCredential(password))
+                .apply()
         } catch (_: Exception) {
             cameraStatus.text = "Non riesco a salvare le credenziali su questo dispositivo"
         }
