@@ -1,7 +1,7 @@
 name: Build SPORTCAM PRO APK
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feature/youtube-live-gopro" ]
   workflow_dispatch:
 permissions:
   contents: read
