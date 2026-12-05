@@ -733,6 +733,11 @@ class MainActivity : Activity() {
                         synchronized(packetLock) {
                             packetBuffer.addLast(TimedPacket(now, payload))
                             while (packetBuffer.isNotEmpty() && now - packetBuffer.first.timeMs > 15000L) packetBuffer.removeFirst()
+                            if (packetBuffer.isNotEmpty() && now - packetBuffer.first.timeMs >= 14500L && highlightPackets == null) {
+                                runOnUiThread {
+                                    highlightButtonRef?.apply { isEnabled = true; alpha = 1f; text = "SALVA HIGHLIGHT (−15s / +10s)" }
+                                }
+                            }
                             val active = highlightPackets
                             if (active != null) {
                                 active.add(payload)
