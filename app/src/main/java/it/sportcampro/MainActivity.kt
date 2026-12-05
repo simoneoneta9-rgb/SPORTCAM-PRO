@@ -22,11 +22,11 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiNetworkSpecifier
 import android.widget.FrameLayout
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+import android.net.Uri
 import android.util.Base64
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -66,7 +66,9 @@ class MainActivity : Activity() {
     private lateinit var cameraButton: Button
     private lateinit var recordButton: Button
     private lateinit var previewButton: Button
-    private var previewPlayer: ExoPlayer? = null
+    private var vlc: LibVLC? = null
+    private var previewPlayer: MediaPlayer? = null
+    private var vlcVideoLayout: VLCVideoLayout? = null
     private var previewDialog: AlertDialog? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -605,12 +607,11 @@ class MainActivity : Activity() {
     }
 
     private fun showPreviewPlayer() {
-        val playerView = PlayerView(this).apply {
-            useController = true
-            setBackgroundColor(Color.BLACK)
-        }
+        val videoLayout = VLCVideoLayout(this)
+        vlcVideoLayout = videoLayout
         val container = FrameLayout(this).apply {
-            addView(playerView, FrameLayout.LayoutParams(
+            setBackgroundColor(Color.BLACK)
+            addView(videoLayout, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             ))
         }
@@ -626,27 +627,44 @@ class MainActivity : Activity() {
             (resources.displayMetrics.widthPixels * 0.92f).toInt(),
             (resources.displayMetrics.heightPixels * 0.82f).toInt()
         )
-        val player = ExoPlayer.Builder(this).build()
-        previewPlayer = player
-        playerView.player = player
-        player.addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                cameraStatus.text = "Errore riproduzione anteprima: ${error.errorCodeName}"
-            }
-        })
-        player.setMediaItem(MediaItem.fromUri("udp://@0.0.0.0:8554"))
-        player.prepare()
-        player.playWhenReady = true
-        previewActive = true
-        cameraStatus.text = "Anteprima GoPro in riproduzione"
+        try {
+            val lib = LibVLC(this, arrayListOf(
+                "--no-audio",
+                "--network-caching=150",
+                "--live-caching=150",
+                "--clock-jitter=0",
+                "--clock-synchro=0"
+            ))
+            vlc = lib
+            val player = MediaPlayer(lib)
+            previewPlayer = player
+            player.attachViews(videoLayout, null, false, false)
+            val media = Media(lib, Uri.parse("udp://@0.0.0.0:8554"))
+            media.setHWDecoderEnabled(true, false)
+            media.addOption(":demux=ts")
+            media.addOption(":network-caching=150")
+            player.media = media
+            media.release()
+            player.play()
+            previewActive = true
+            cameraStatus.text = "Ricezione anteprima GoPro • UDP 8554"
+        } catch (e: Exception) {
+            cameraStatus.text = "Lettore video non avviato: ${e.message ?: "errore"}"
+        }
     }
 
     private fun stopPreviewPlayerOnly() {
         previewActive = false
-        previewPlayer?.release()
+        try { previewPlayer?.stop() } catch (_: Exception) { }
+        try { previewPlayer?.detachViews() } catch (_: Exception) { }
+        try { previewPlayer?.release() } catch (_: Exception) { }
         previewPlayer = null
-        previewDialog?.dismiss()
+        try { vlc?.release() } catch (_: Exception) { }
+        vlc = null
+        vlcVideoLayout = null
+        val dialog = previewDialog
         previewDialog = null
+        if (dialog?.isShowing == true) dialog.dismiss()
     }
 
     private fun stopPreview() {
