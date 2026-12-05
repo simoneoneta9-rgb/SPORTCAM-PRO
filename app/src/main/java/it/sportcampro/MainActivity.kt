@@ -594,7 +594,7 @@ class MainActivity : Activity() {
                 // Open GoPro HTTP API uses the camera's default port 80.
                 // Stop a possibly stale preview session before requesting a new one.
                 try {
-                    val stop = URL("http://10.5.5.9/gopro/camera/stream/stop").openConnection() as HttpURLConnection
+                    val stop = URL("http://10.5.5.9:8080/gopro/camera/stream/stop").openConnection() as HttpURLConnection
                     stop.requestMethod = "GET"
                     stop.connectTimeout = 4000
                     stop.readTimeout = 4000
@@ -602,7 +602,7 @@ class MainActivity : Activity() {
                     stop.disconnect()
                 } catch (_: Exception) { }
                 Thread.sleep(700)
-                val connection = URL("http://10.5.5.9/gopro/camera/stream/start").openConnection() as HttpURLConnection
+                val connection = URL("http://10.5.5.9:8080/gopro/camera/stream/start").openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 8000
                 connection.readTimeout = 8000
