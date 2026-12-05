@@ -16,6 +16,20 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiNetworkSpecifier
+import android.widget.FrameLayout
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -45,6 +59,12 @@ class MainActivity : Activity() {
     private lateinit var cameraStatus: TextView
     private lateinit var cameraButton: Button
     private lateinit var recordButton: Button
+    private lateinit var previewButton: Button
+    private var previewPlayer: ExoPlayer? = null
+    private var previewDialog: AlertDialog? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var previewActive = false
     private var commandCharacteristic: BluetoothGattCharacteristic? = null
     private var recording = false
     private val handler = Handler(Looper.getMainLooper())
@@ -159,6 +179,7 @@ class MainActivity : Activity() {
                     cameraButton.text = "DISCONNETTI GOPRO"
                     cameraButton.isEnabled = true
                     recordButton.visibility = if (commandCharacteristic != null) View.VISIBLE else View.GONE
+                    previewButton.visibility = if (commandCharacteristic != null) View.VISIBLE else View.GONE
                 } else {
                     cameraStatus.text = "Bluetooth connesso, ma servizio GoPro non rilevato"
                     cameraButton.text = "DISCONNETTI GOPRO"
@@ -232,6 +253,11 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(recordButton, buttonParams(48))
+
+        previewButton = makeButton("AVVIA ANTEPRIMA GOPRO") { askWifiCredentials() }.apply {
+            visibility = View.GONE
+        }
+        root.addView(previewButton, buttonParams(48))
 
         setContentView(root)
     }
@@ -366,6 +392,192 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun askWifiCredentials() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            cameraStatus.text = "Anteprima Wi-Fi richiede Android 10 o successivo"
+            return
+        }
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val ssid = EditText(this).apply {
+            hint = "Nome rete Wi-Fi GoPro (es. GP12345678)"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val password = EditText(this).apply {
+            hint = "Password Wi-Fi GoPro"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        fields.addView(ssid)
+        fields.addView(password)
+        AlertDialog.Builder(this)
+            .setTitle("Collega il Wi-Fi della GoPro")
+            .setMessage("Inserisci SSID e password mostrati sulla HERO11 in Preferenze > Connessioni > Informazioni fotocamera.")
+            .setView(fields)
+            .setPositiveButton("COLLEGA") { _, _ ->
+                val networkName = ssid.text.toString().trim()
+                val networkPassword = password.text.toString()
+                if (networkName.isBlank() || networkPassword.isBlank()) {
+                    cameraStatus.text = "Inserisci SSID e password GoPro"
+                } else {
+                    enableGoProWifi(networkName, networkPassword)
+                }
+            }
+            .setNegativeButton("ANNULLA", null)
+            .show()
+    }
+
+    private fun enableGoProWifi(ssid: String, password: String) {
+        val gatt = connectedGatt
+        val characteristic = commandCharacteristic
+        if (gatt == null || characteristic == null) {
+            cameraStatus.text = "Collega prima la GoPro via Bluetooth"
+            return
+        }
+        try {
+            // Open GoPro Set AP Control: Command ID 0x17, payload mode=1.
+            val packet = byteArrayOf(0x03, 0x17, 0x01, 0x01)
+            val result = if (Build.VERSION.SDK_INT >= 33) {
+                gatt.writeCharacteristic(characteristic, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                characteristic.value = packet
+                @Suppress("DEPRECATION")
+                if (gatt.writeCharacteristic(characteristic)) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+            }
+            if (result == BluetoothGatt.GATT_SUCCESS) {
+                cameraStatus.text = "Attivo il Wi-Fi GoPro…"
+                handler.postDelayed({ requestGoProWifi(ssid, password) }, 2500L)
+            } else {
+                cameraStatus.text = "Attivazione Wi-Fi non riuscita ($result)"
+            }
+        } catch (_: SecurityException) {
+            cameraStatus.text = "Permesso Bluetooth non concesso"
+        }
+    }
+
+    private fun requestGoProWifi(ssid: String, password: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val specifier = WifiNetworkSpecifier.Builder()
+            .setSsid(ssid)
+            .setWpa2Passphrase(password)
+            .build()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifier)
+            .build()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        try { wifiCallback?.let { cm.unregisterNetworkCallback(it) } } catch (_: Exception) { }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                cm.bindProcessToNetwork(network)
+                runOnUiThread {
+                    cameraStatus.text = "Wi-Fi GoPro collegato • avvio anteprima…"
+                    startPreviewStream()
+                }
+            }
+            override fun onUnavailable() {
+                runOnUiThread { cameraStatus.text = "Connessione Wi-Fi GoPro non riuscita. Controlla password e SSID." }
+            }
+            override fun onLost(network: Network) {
+                runOnUiThread {
+                    if (previewActive) cameraStatus.text = "Connessione Wi-Fi GoPro persa"
+                    stopPreviewPlayerOnly()
+                }
+            }
+        }
+        wifiCallback = callback
+        cameraStatus.text = "Conferma la connessione alla rete GoPro nella finestra Android…"
+        cm.requestNetwork(request, callback)
+    }
+
+    private fun startPreviewStream() {
+        ioExecutor.execute {
+            try {
+                val connection = URL("http://10.5.5.9/gopro/camera/stream/start").openConnection() as HttpURLConnection
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                val code = connection.responseCode
+                connection.disconnect()
+                if (code !in 200..299) throw IllegalStateException("HTTP $code")
+                runOnUiThread { showPreviewPlayer() }
+            } catch (e: Exception) {
+                runOnUiThread { cameraStatus.text = "Avvio anteprima non riuscito: ${e.message ?: "errore rete"}" }
+            }
+        }
+    }
+
+    private fun showPreviewPlayer() {
+        val playerView = PlayerView(this).apply {
+            useController = true
+            setBackgroundColor(Color.BLACK)
+        }
+        val container = FrameLayout(this).apply {
+            addView(playerView, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("ANTEPRIMA GOPRO • 720p / 30 fps")
+            .setView(container)
+            .setNegativeButton("CHIUDI") { _, _ -> stopPreview() }
+            .create()
+        previewDialog = dialog
+        dialog.setOnDismissListener { stopPreview() }
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.82f).toInt()
+        )
+        val player = ExoPlayer.Builder(this).build()
+        previewPlayer = player
+        playerView.player = player
+        player.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                cameraStatus.text = "Errore riproduzione anteprima: ${error.errorCodeName}"
+            }
+        })
+        player.setMediaItem(MediaItem.fromUri("udp://0.0.0.0:8554"))
+        player.prepare()
+        player.playWhenReady = true
+        previewActive = true
+        cameraStatus.text = "Anteprima GoPro in riproduzione"
+    }
+
+    private fun stopPreviewPlayerOnly() {
+        previewActive = false
+        previewPlayer?.release()
+        previewPlayer = null
+        previewDialog?.dismiss()
+        previewDialog = null
+    }
+
+    private fun stopPreview() {
+        stopPreviewPlayerOnly()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        try { wifiCallback?.let { cm.unregisterNetworkCallback(it) } } catch (_: Exception) { }
+        wifiCallback = null
+        cm.bindProcessToNetwork(null)
+        if (!ioExecutor.isShutdown) ioExecutor.execute {
+            try {
+                val connection = URL("http://10.5.5.9/gopro/camera/stream/stop").openConnection() as HttpURLConnection
+                connection.connectTimeout = 2500
+                connection.readTimeout = 2500
+                connection.inputStream.close()
+                connection.disconnect()
+            } catch (_: Exception) { }
+        }
+        if (::cameraStatus.isInitialized) cameraStatus.text = "Anteprima GoPro chiusa"
+    }
+
     private fun onCameraButtonPressed() {
         if (connectedGatt != null) {
             connectedGatt?.disconnect()
@@ -375,6 +587,8 @@ class MainActivity : Activity() {
             commandCharacteristic = null
             recording = false
             recordButton.visibility = View.GONE
+            previewButton.visibility = View.GONE
+            stopPreview()
             recordButton.text = "AVVIA REGISTRAZIONE GOPRO"
             cameraButton.text = "CERCA GOPRO"
             return
@@ -486,6 +700,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(scanTimeout)
+        stopPreview()
+        ioExecutor.shutdownNow()
         stopScan()
         try {
             connectedGatt?.close()
