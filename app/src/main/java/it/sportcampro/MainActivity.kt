@@ -27,6 +27,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -394,6 +396,21 @@ class MainActivity : Activity() {
 
 
     private fun askWifiCredentials() {
+        val saved = loadGoProCredentials()
+        if (saved != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Wi-Fi GoPro")
+                .setMessage("Credenziali già salvate. Vuoi usarle o modificarle?")
+                .setPositiveButton("USA CREDENZIALI") { _, _ -> enableGoProWifi(saved.first, saved.second) }
+                .setNeutralButton("MODIFICA") { _, _ -> showCredentialEditor(saved.first, saved.second) }
+                .setNegativeButton("ANNULLA", null)
+                .show()
+            return
+        }
+        showCredentialEditor()
+    }
+
+    private fun showCredentialEditor(existingSsid: String = "", existingPassword: String = "") {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             cameraStatus.text = "Anteprima Wi-Fi richiede Android 10 o successivo"
             return
@@ -404,11 +421,13 @@ class MainActivity : Activity() {
         }
         val ssid = EditText(this).apply {
             hint = "Nome rete Wi-Fi GoPro (es. GP12345678)"
+            setText(existingSsid)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
         }
         val password = EditText(this).apply {
             hint = "Password Wi-Fi GoPro"
+            setText(existingPassword)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
@@ -424,11 +443,43 @@ class MainActivity : Activity() {
                 if (networkName.isBlank() || networkPassword.isBlank()) {
                     cameraStatus.text = "Inserisci SSID e password GoPro"
                 } else {
+                    saveGoProCredentials(networkName, networkPassword)
                     enableGoProWifi(networkName, networkPassword)
                 }
             }
             .setNegativeButton("ANNULLA", null)
             .show()
+    }
+
+
+    private fun credentialPreferences(): android.content.SharedPreferences {
+        val masterKey = MasterKey.Builder(this)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            this,
+            "sportcam_gopro_wifi",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    private fun loadGoProCredentials(): Pair<String, String>? {
+        return try {
+            val prefs = credentialPreferences()
+            val ssid = prefs.getString("ssid", null)
+            val password = prefs.getString("password", null)
+            if (ssid.isNullOrBlank() || password.isNullOrBlank()) null else ssid to password
+        } catch (_: Exception) { null }
+    }
+
+    private fun saveGoProCredentials(ssid: String, password: String) {
+        try {
+            credentialPreferences().edit().putString("ssid", ssid).putString("password", password).apply()
+        } catch (_: Exception) {
+            cameraStatus.text = "Non riesco a salvare le credenziali su questo dispositivo"
+        }
     }
 
     private fun enableGoProWifi(ssid: String, password: String) {
