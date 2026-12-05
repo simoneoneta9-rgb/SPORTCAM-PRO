@@ -72,9 +72,9 @@ object GoProLabsLive {
                     !uri.host.isNullOrBlank() &&
                     !uri.path.isNullOrBlank() && uri.path != "/"
 
-                val unsafeJoinChars = listOf(':', '"', '*', '\\n', '\\r')
+                val unsafeJoinChars = listOf(':', '"', '*', '\n', '\r')
                 val invalidNetwork = network.isBlank() || network.any { unsafeJoinChars.contains(it) }
-                val invalidPassword = pass.isBlank() || pass.any { it == '"' || it == '*' || it == '\\n' || it == '\\r' }
+                val invalidPassword = pass.isBlank() || pass.any { it == '"' || it == '*' || it == '\n' || it == '\r' }
                 val invalidTarget = !validUrl || target.any { it == '"' || it == '*' || it.isWhitespace() }
 
                 if (invalidNetwork || invalidPassword || invalidTarget) {
