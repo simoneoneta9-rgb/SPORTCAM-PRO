@@ -284,6 +284,8 @@ class MainActivity : Activity() {
         }
         root.addView(previewButton, buttonParams(48))
 
+        root.addView(makeButton("YOUTUBE LIVE • GOPRO LABS") { GoProLabsLive.showSetup(this) }, buttonParams(48))
+
         setContentView(root)
     }
 
