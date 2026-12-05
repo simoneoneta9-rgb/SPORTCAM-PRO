@@ -402,13 +402,7 @@ class MainActivity : Activity() {
     private fun askWifiCredentials() {
         val saved = loadGoProCredentials()
         if (saved != null) {
-            AlertDialog.Builder(this)
-                .setTitle("Wi-Fi GoPro")
-                .setMessage("Credenziali già salvate. Vuoi usarle o modificarle?")
-                .setPositiveButton("USA CREDENZIALI") { _, _ -> enableGoProWifi(saved.first, saved.second) }
-                .setNeutralButton("MODIFICA") { _, _ -> showCredentialEditor(saved.first, saved.second) }
-                .setNegativeButton("ANNULLA", null)
-                .show()
+            enableGoProWifi(saved.first, saved.second)
             return
         }
         showCredentialEditor()
@@ -580,13 +574,18 @@ class MainActivity : Activity() {
     private fun startPreviewStream() {
         ioExecutor.execute {
             try {
-                val connection = URL("http://10.5.5.9/gopro/camera/stream/start").openConnection() as HttpURLConnection
+                val connection = URL("http://10.5.5.9:8080/gopro/camera/stream/start").openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
+                connection.connectTimeout = 8000
+                connection.readTimeout = 8000
                 val code = connection.responseCode
-                connection.disconnect()
-                if (code !in 200..299) throw IllegalStateException("HTTP $code")
+                val response = try {
+                    (if (code in 200..299) connection.inputStream else connection.errorStream)
+                        ?.bufferedReader()?.use { it.readText() } ?: ""
+                } finally {
+                    connection.disconnect()
+                }
+                if (code !in 200..299) throw IllegalStateException("HTTP $code " + response.take(160))
                 runOnUiThread { showPreviewPlayer() }
             } catch (e: Exception) {
                 runOnUiThread { cameraStatus.text = "Avvio anteprima non riuscito: ${e.message ?: "errore rete"}" }
@@ -624,7 +623,7 @@ class MainActivity : Activity() {
                 cameraStatus.text = "Errore riproduzione anteprima: ${error.errorCodeName}"
             }
         })
-        player.setMediaItem(MediaItem.fromUri("udp://0.0.0.0:8554"))
+        player.setMediaItem(MediaItem.fromUri("udp://@0.0.0.0:8554"))
         player.prepare()
         player.playWhenReady = true
         previewActive = true
@@ -647,7 +646,7 @@ class MainActivity : Activity() {
         cm.bindProcessToNetwork(null)
         if (!ioExecutor.isShutdown) ioExecutor.execute {
             try {
-                val connection = URL("http://10.5.5.9/gopro/camera/stream/stop").openConnection() as HttpURLConnection
+                val connection = URL("http://10.5.5.9:8080/gopro/camera/stream/stop").openConnection() as HttpURLConnection
                 connection.connectTimeout = 2500
                 connection.readTimeout = 2500
                 connection.inputStream.close()
