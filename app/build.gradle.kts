@@ -27,4 +27,5 @@ kotlin {
 
 dependencies {
     implementation("org.videolan.android:libvlc-all:3.6.1")
+    implementation("com.google.zxing:core:3.5.3")
 }
