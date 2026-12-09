@@ -104,8 +104,8 @@ object GoProLabsLive {
                     (uri.scheme.equals("rtmps", true) || uri.scheme.equals("rtmp", true)) &&
                     !uri.host.isNullOrBlank() &&
                     !uri.path.isNullOrBlank() && uri.path != "/"
-                val invalidNetwork = network.isBlank() || network.any { it == ':' || it == '"' || it == '*' || it == '\\n' || it == '\\r' }
-                val invalidPassword = pass.isBlank() || pass.any { it == '"' || it == '*' || it == '\\n' || it == '\\r' }
+                val invalidNetwork = network.isBlank() || network.any { it == ':' || it == '"' || it == '*' || it == '\n' || it == '\r' }
+                val invalidPassword = pass.isBlank() || pass.any { it == '"' || it == '*' || it == '\n' || it == '\r' }
                 val invalidTarget = !validUrl || target.any { it == '"' || it == '*' || it.isWhitespace() }
 
                 if (invalidNetwork || invalidPassword || invalidTarget) {
